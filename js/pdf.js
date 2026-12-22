@@ -1,51 +1,61 @@
 // ── pdf.js ────────────────────────────────────────────────────────────────────
-// PDF generation. Depends on: utils.js, state.js, ui.js (setLog, setProgress,
+// PDF and image export. Depends on: utils.js, state.js, ui.js (setLog, setProgress,
 // showLoadingOverlay, hideLoadingOverlay, isBasicLand, BASIC_LAND_NAMES)
 
-async function generatePDF() {
+// ── Cartas exportables (compartido entre PDF y descarga de imágenes) ────────
+function getExportableCards() {
     const skipBasics = document.getElementById('pdf-skip-basics').checked;
-    const duplexMode = document.getElementById('pdf-duplex').value === 'yes';
-
     let unique = state.cards.filter(c => !c.error && c.pdfImageUrl);
     if (skipBasics) {
         unique = unique.filter(c => !isBasicLand(c) && !BASIC_LAND_NAMES.has(c.name.toLowerCase()));
     }
+    return unique;
+}
+
+// Descarga (o reutiliza de caché) los blobs de cada carta: cara frontal,
+// cara trasera (DFC) y reverso personalizado si lo tiene asignado.
+// progressFrom/progressSpan reparten el progreso reportado dentro de ese rango.
+async function downloadCardBlobs(unique, progressFrom, progressSpan) {
+    const concurrency = Math.min(navigator.hardwareConcurrency || 8, 10);
+    let done = 0;
+    const tasks = unique.map(card => async () => {
+        try {
+            if (!card._blob) {
+                if (card._isCustom) {
+                    const res = await fetch(card.pdfImageUrl);
+                    card._blob = await res.blob();
+                } else {
+                    card._blob = await fetchImageBlob(card.pdfImageUrl);
+                }
+            }
+            if (card.pdfImageUrl2 && !card._blob2) card._blob2 = await fetchImageBlob(card.pdfImageUrl2);
+
+            // DESCARGA DEL REVERSO PERSONALIZADO ASIGNADO A LA CARTA
+            if (card.backUrl && !card._backBlob) {
+                if (card.backUrl.startsWith('blob:')) {
+                    const res = await fetch(card.backUrl);
+                    card._backBlob = await res.blob(); // FIX: era card._blob (sobreescribía la cara frontal)
+                } else {
+                    card._backBlob = await fetchImageBlob(card.backUrl);
+                }
+            }
+        } catch (e) { console.error("Download error: " + card.name, e); }
+        done++; setProgress(progressFrom + Math.round((done / unique.length) * progressSpan));
+    });
+    await runWithConcurrency(tasks, concurrency);
+}
+
+async function generatePDF() {
+    const duplexMode = document.getElementById('pdf-duplex').value === 'yes';
+    const unique = getExportableCards();
     if (!unique.length) { setLog('No valid cards for PDF.', 'error'); return; }
 
     showLoadingOverlay(t('log_pdf'));
     setProgress(5);
     document.getElementById('btn-pdf').disabled = true;
+    document.getElementById('btn-images').disabled = true;
 
-    const concurrency = Math.min(navigator.hardwareConcurrency || 8, 10);
-    let done = 0;
-
-// ── Download blobs ────────────────────────────────────────────────────────
-const tasks = unique.map(card => async () => {
-    try {
-        if (!card._blob) {
-            if (card._isCustom) {
-                const res = await fetch(card.pdfImageUrl);
-                card._blob = await res.blob();
-            } else {
-                card._blob = await fetchImageBlob(card.pdfImageUrl);
-            }
-        }
-        if (card.pdfImageUrl2 && !card._blob2) card._blob2 = await fetchImageBlob(card.pdfImageUrl2);
-        
-        // DESCARGA DEL REVERSO PERSONALIZADO ASIGNADO A LA CARTA
-        if (card.backUrl && !card._backBlob) {
-            if (card.backUrl.startsWith('blob:')) {
-                const res = await fetch(card.backUrl);
-                card._backBlob = await res.blob(); // FIX: era card._blob (sobreescribía la cara frontal)
-            } else {
-                card._backBlob = await fetchImageBlob(card.backUrl);
-            }
-        }
-    } catch (e) { console.error("Download error: " + card.name, e); }
-    done++; setProgress(5 + Math.round((done / unique.length) * 40));
-});
-
-    await runWithConcurrency(tasks, concurrency);
+    await downloadCardBlobs(unique, 5, 40);
 
     try {
         const { jsPDF } = window.jspdf;
@@ -138,16 +148,30 @@ function drawCutMarks(doc, col, row, x, y, cw, ch) {
         }
 
         // ── Render one blob into PDF ───────────────────────────────────────────
-        async function renderBlobToDoc(blob, x, y) {
+        // Mazos con varias copias de la misma carta (qty > 1) repiten el mismo
+        // blob muchas veces en fronts[]/backs[] — decodificarlo a bitmap y
+        // re-codificarlo a JPEG es el paso caro, así que se cachea por blob y
+        // se hace una sola vez aunque la imagen se coloque N veces en el PDF.
+        const dataUrlCache = new Map();
+        async function blobToJpegDataUrl(blob) {
+            let dataUrl = dataUrlCache.get(blob);
+            if (dataUrl) return dataUrl;
             const bitmap = await createImageBitmap(blob);
             const canvas = document.createElement('canvas');
             canvas.width = bitmap.width; canvas.height = bitmap.height;
             canvas.getContext('2d').drawImage(bitmap, 0, 0);
+            dataUrl = canvas.toDataURL('image/jpeg', jpegQuality);
+            dataUrlCache.set(blob, dataUrl);
+            return dataUrl;
+        }
+
+        async function renderBlobToDoc(blob, x, y) {
+            const dataUrl = await blobToJpegDataUrl(blob);
             const imgX = x - bleed;
             const imgY = y - bleed;
             const imgW = CARD_W_RENDER + bleed * 2;
             const imgH = CARD_H_RENDER + bleed * 2;
-            doc.addImage(canvas.toDataURL('image/jpeg', jpegQuality), 'JPEG', imgX, imgY, imgW, imgH, undefined, 'FAST');
+            doc.addImage(dataUrl, 'JPEG', imgX, imgY, imgW, imgH, undefined, 'FAST');
 
             if (watermark) {
                 const cx = x + CARD_W_RENDER / 2;
@@ -291,7 +315,7 @@ function drawCutMarks(doc, col, row, x, y, cw, ch) {
             doc.line(margin, footY, PAGE_W - margin, footY);
             const totalCards = deckCards.reduce((s, c) => s + (c.qty || 0), 0);
             doc.setFont('helvetica', 'normal'); doc.setFontSize(6.5); doc.setTextColor(120, 120, 120);
-            doc.text(`${totalCards} cards · ${deckCards.length} unique · AetherForge Proxy Studio`, PAGE_W / 2, footY + 4, { align: 'center' });
+            doc.text(`${totalCards} cards · ${deckCards.length} unique · Proxymancer Proxy Studio`, PAGE_W / 2, footY + 4, { align: 'center' });
         }
 
         doc.save('MTG_Forge_Premium_Proxies.pdf');
@@ -301,6 +325,87 @@ function drawCutMarks(doc, col, row, x, y, cw, ch) {
         setLog('Error during PDF rendering: ' + err.message, 'error');
     } finally {
         hideLoadingOverlay();
+        document.getElementById('btn-pdf').disabled = false;
+        document.getElementById('btn-images').disabled = false;
+    }
+}
+
+// ── Descarga de imágenes individuales (ZIP) ───────────────────────────────────
+// Alternativa a generar el PDF: entrega cada carta como su propio archivo de
+// imagen (una por carta única, con la cantidad en el nombre si es >1; una por
+// cara en el caso de cartas de doble cara), empaquetadas en un único .zip.
+// Útil para subirlas a otra imprenta/herramienta en vez de imprimir en casa.
+function sanitizeFileName(name) {
+    return name.replace(/[\\/:*?"<>|]/g, '').trim();
+}
+
+function uniqueZipName(usedNames, base, ext) {
+    let candidate = base, n = 2;
+    while (usedNames.has(candidate.toLowerCase())) {
+        candidate = `${base} (${n++})`;
+    }
+    usedNames.add(candidate.toLowerCase());
+    return `${candidate}.${ext}`;
+}
+
+async function downloadCardImages() {
+    if (typeof JSZip === 'undefined') {
+        setLog('ZIP library failed to load. Check your connection and reload.', 'error');
+        return;
+    }
+
+    const unique = getExportableCards();
+    if (!unique.length) { setLog('No valid cards to download.', 'error'); return; }
+
+    showLoadingOverlay(t('log_images'));
+    setProgress(5);
+    document.getElementById('btn-images').disabled = true;
+    document.getElementById('btn-pdf').disabled = true;
+
+    try {
+        await downloadCardBlobs(unique, 5, 55);
+
+        const zip = new JSZip();
+        const usedNames = new Set();
+
+        for (const card of unique) {
+            if (!card._blob) continue;
+            // Las DFC traen el nombre combinado "Cara A // Cara B" (campo `name`
+            // de Scryfall para cartas multi-cara) — para el archivo usamos solo
+            // la cara frontal, ya que Front/Back ya distinguen el archivo.
+            const safeName = sanitizeFileName(card.name.split(' // ')[0]) || 'Card';
+            const qtyPrefix = card.qty > 1 ? `${card.qty}x ` : '';
+            const frontExt = card._blob.type === 'image/png' ? 'png' : 'jpg';
+
+            if (card._blob2) {
+                zip.file(uniqueZipName(usedNames, `${qtyPrefix}${safeName} - Front`, frontExt), card._blob);
+                const backExt = card._blob2.type === 'image/png' ? 'png' : 'jpg';
+                zip.file(uniqueZipName(usedNames, `${qtyPrefix}${safeName} - Back`, backExt), card._blob2);
+            } else {
+                zip.file(uniqueZipName(usedNames, `${qtyPrefix}${safeName}`, frontExt), card._blob);
+            }
+        }
+
+        setProgress(70);
+        const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 3 } },
+            meta => setProgress(70 + Math.round(meta.percent * 0.3)));
+        setProgress(100);
+
+        const url = URL.createObjectURL(zipBlob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'Proxymancer_Images.zip';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+
+        setLog(t('log_images_done', unique.length), 'ok');
+    } catch (err) {
+        setLog('Error creating ZIP: ' + err.message, 'error');
+    } finally {
+        hideLoadingOverlay();
+        document.getElementById('btn-images').disabled = false;
         document.getElementById('btn-pdf').disabled = false;
     }
 }
