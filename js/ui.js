@@ -71,7 +71,7 @@ function applyTheme(theme) {
     document.documentElement.setAttribute('data-theme', theme);
     const icon  = document.getElementById('theme-icon');
     const label = document.getElementById('theme-label');
-    if (icon)  icon.textContent  = theme === 'dark' ? '🌙' : '☀️';
+    if (icon)  icon.innerHTML    = svgIcon(theme === 'dark' ? 'moon' : 'sun', 14);
     if (label) label.textContent = t(theme === 'dark' ? 'theme_dark' : 'theme_light');
 }
 
@@ -105,28 +105,27 @@ function renderPreview() {
             block.className += ' error-card';
             const errorMsg = typeof card.error === 'string' ? card.error : t('card_error_generic');
             block.innerHTML = `
-                <div class="error-card-icon">⚠</div>
+                <div class="error-card-icon">${svgIcon('warning', 22)}</div>
                 <div class="error-card-name">${escHtml(card.name)}</div>
                 <div class="error-card-msg">${escHtml(errorMsg)}</div>
-                <button class="card-remove-btn error-card-remove" title="${escHtml(t('card_error_remove'))}" onclick="event.stopPropagation(); removeCard(${index})">✕</button>
+                <button class="icon-btn danger error-card-remove" title="${escHtml(t('card_error_remove'))}" onclick="event.stopPropagation(); removeCard(${index})">${svgIcon('close', 13)}</button>
             `;
             block.onclick = null;
         } else {
             const badgeLang = card._isCustom
                 ? `<span class="card-badge-ui badge-custom">CUST</span>`
-                : card.lang !== 'en' ? `<span class="card-badge-ui">${card.lang.toUpperCase()}</span>` : '';
-            const badgeDfc = card.imageUrl2 ? `<span class="card-badge-ui" style="background:#4c1d95; border-color:#7c3aed;" title="${card.face2Name || 'Back face'}">DFC</span>` : '';
-            const badgeBack = card.backUrl ? `<span class="card-badge-ui" style="background:var(--gold); color:#000; border-color:var(--gold); font-weight:bold;">BACK</span>` : '';
+                : card.lang !== 'en' ? `<span class="card-badge-ui badge-lang">${card.lang.toUpperCase()}</span>` : '';
+            const badgeDfc = card.imageUrl2 ? `<span class="card-badge-ui badge-dfc" title="${escHtml(card.face2Name || 'Back face')}">${svgIcon('copy', 10)} DFC</span>` : '';
+            const badgeBack = card.backUrl ? `<span class="card-badge-ui badge-back">${svgIcon('image', 10)} BACK</span>` : '';
             const setCode = card.setCode || '---';
 
-            // REQUISITO 4: Determinar qué cara renderizar en el grid según el switch de previsualización
-            const defaultGenericBack = 'https://images-wixmp-ed30a86b8c4ca887773594c2.wixmp.com/f/513b7bfa-42c9-4d08-ad6c-8e5d478c42d3/dalfpib-83f22b02-5802-40b4-901b-3eecf0ca2058.png/v1/fit/w_828,h_1182,q_70,strp/unofficial_magic_the_gathering_six_color_card_back_by_lordnyriox_dalfpib-414w-2x.jpg';
-            const targetImage = state._previewBacksActive 
-    ? (card.backUrl || DEFAULT_CARD_BACK) 
+            // Determinar qué cara renderizar en el grid según el switch de previsualización
+            const targetImage = state._previewBacksActive
+    ? (card.backUrl || DEFAULT_CARD_BACK)
     : card.imageUrl;
 
             // Inyectamos un checkmark flotante si la carta está seleccionada (Como en MPC/MPCAutofill)
-            const indicatorCheck = (duplexActive && isSelected) ? `<div class="card-back-indicator">✓</div>` : '';
+            const indicatorCheck = (duplexActive && isSelected) ? `<div class="card-back-indicator">${svgIcon('check', 12)}</div>` : '';
 
             block.innerHTML = `
                 <img src="${targetImage}" alt="${escHtml(card.name)}" loading="lazy" />
@@ -139,8 +138,9 @@ function renderPreview() {
                             <button class="qty-btn" onclick="changeQty(${index}, +1)">+</button>
                         </div>
                         <div style="display:flex;gap:4px;" onclick="event.stopPropagation()">
-                            <button class="card-dup-btn" title="Duplicate as independent copy" onclick="duplicateCard(${index})">⧉</button>
-                            <button class="card-remove-btn" onclick="removeCard(${index})">✕</button>
+                            <button class="icon-btn${card._hasEdits ? ' active-gold' : ''}" title="Edit card" onclick="openCardEditor(${index})">${svgIcon('pencil', 12)}</button>
+                            <button class="icon-btn" title="Duplicate as independent copy" onclick="duplicateCard(${index})">${svgIcon('copy', 12)}</button>
+                            <button class="icon-btn danger" onclick="removeCard(${index})">${svgIcon('close', 13)}</button>
                         </div>
                     </div>
                     <div class="card-info-bottom">
@@ -201,6 +201,37 @@ async function upgradePreviewHQ(cards) {
 upgradePreviewHQ._id = 0;
 
 // ── Card actions ──────────────────────────────────────────────────────────────
+// Campos de carta que pueden contener un blob: URL creado con createObjectURL
+// (subida custom, reverso custom, export del editor).
+const CARD_OBJECT_URL_FIELDS = ['imageUrl', 'imageUrlHQ', 'pdfImageUrl', 'imageUrl2', 'imageUrl2HQ', 'pdfImageUrl2', 'backUrl', '_objectUrl'];
+
+function collectCardObjectUrls(cardLike) {
+    const urls = new Set();
+    if (!cardLike) return urls;
+    for (const field of CARD_OBJECT_URL_FIELDS) {
+        const url = cardLike[field];
+        if (typeof url === 'string' && url.startsWith('blob:')) urls.add(url);
+    }
+    return urls;
+}
+
+// Libera con URL.revokeObjectURL las blob: URLs de `urls` que no siga usando
+// ninguna carta de state.cards (p.ej. un duplicado comparte la misma URL por
+// valor, no por referencia — revocarla rompería su imagen también).
+// `excludeCard`, si se indica, nunca cuenta como referencia que salve la URL
+// (se usa al reemplazar las URLs de esa misma carta por otras nuevas).
+function revokeOrphanedObjectUrls(urls, excludeCard = null) {
+    if (!urls || !urls.size) return;
+    const pending = new Set(urls);
+    for (const other of state.cards) {
+        if (other === excludeCard) continue;
+        for (const field of CARD_OBJECT_URL_FIELDS) {
+            if (pending.has(other[field])) pending.delete(other[field]);
+        }
+    }
+    pending.forEach(url => { try { URL.revokeObjectURL(url); } catch (e) {} });
+}
+
 function removeCard(i) {
     const card = state.cards[i];
     // Si la carta tenía un arte fijado manualmente, libera el pin persistente:
@@ -209,7 +240,9 @@ function removeCard(i) {
     if (card && card._pinnedPrint) {
         state.pinnedPrints.delete(normalizeCardName(card.name));
     }
+    const urlsToCheck = collectCardObjectUrls(card);
     state.cards.splice(i, 1);
+    revokeOrphanedObjectUrls(urlsToCheck);
     updateStats(state.cards.filter(c => !c.error));
     renderPreview();
     if (typeof syncDeckInput === 'function') syncDeckInput();
@@ -262,15 +295,34 @@ function editQty(index) {
     });
 }
 
+// Clona una capa de editor para una carta duplicada. Las capas de pintura
+// llevan un <canvas> real: si no se clona de verdad, la copia y el original
+// comparten el mismo bitmap y pintar en una mancha la otra (ver duplicateCard).
+function cloneEditorLayerForDuplicate(L) {
+    if (L.type === 'paint' && L.canvas) {
+        const c = document.createElement('canvas');
+        c.width = L.canvas.width; c.height = L.canvas.height;
+        c.getContext('2d').drawImage(L.canvas, 0, 0);
+        return { ...L, canvas: c };
+    }
+    return { ...L };
+}
+
 function duplicateCard(i) {
     const original = state.cards[i];
     if (!original) return;
     const clone = Object.assign({}, original, {
-        _uid: Math.random().toString(36).slice(2),
         _blob: null,
         _blob2: null,
         qty: 1,
     });
+    // _editorLayers es un array de objetos mutables (capas de pintura con su
+    // propio <canvas>, capas de imagen con su HTMLImageElement) — sin clonarlo,
+    // la copia "independiente" seguiría compartiendo el mismo canvas que la
+    // carta original y las ediciones de pintura de una se verían en la otra.
+    if (Array.isArray(original._editorLayers)) {
+        clone._editorLayers = original._editorLayers.map(cloneEditorLayerForDuplicate);
+    }
     state.cards.splice(i + 1, 0, clone);
     updateStats(state.cards.filter(c => !c.error));
     renderPreview();
@@ -304,6 +356,7 @@ function handleCustomUpload(input) {
     input.value = '';
     updateStats(state.cards.filter(c => !c.error));
     document.getElementById('btn-pdf').disabled = false;
+    document.getElementById('btn-images').disabled = false;
     renderPreview();
     setLog(`✓ ${files.length} custom image(s) added.`, 'ok');
 }
@@ -478,6 +531,10 @@ function applySelection() {
     }
 
     const card = state.cards[modal.cardIndex];
+    // La carta va a perder sus URLs actuales (pueden ser blob: URLs de una
+    // edición guardada en el editor) — se liberan más abajo si ya no las usa
+    // ninguna otra carta.
+    const staleUrls = collectCardObjectUrls(card);
     card.imageUrl     = extractImageUrl(print, 'small');
     card.imageUrlHQ   = extractImageUrl(print, 'normal');
     
@@ -497,7 +554,18 @@ function applySelection() {
     card.collectorNumber = print.collector_number || null;
     card.hqLoaded     = false;
     card._blob = null; card._blob2 = null;
-    card._pinnedPrint = true; // Solo esta carta queda fijada a (SET) número en el decklist
+    card._pinnedPrint = true;
+    // Cuando el usuario cambia el arte manualmente, actualizar también la URL
+    // original que usa el editor como base — así el editor siempre muestra
+    // el arte actualmente seleccionado, no el de la primera carga.
+    card._originalImageUrl = extractImageUrl(print, scryfallSize) || extractImageUrl(print, 'normal');
+    card._originalPdfUrl   = card._originalImageUrl;
+    // Si tenía ediciones previas del editor, limpiarlas ya que la base cambió
+    if (card._hasEdits) {
+        delete card._editorLayers;
+        delete card._hasEdits;
+    }
+    revokeOrphanedObjectUrls(staleUrls);
 
     // Guarda el pin en el mapa persistente para que sobreviva a recargas del
     // deck (loadDeck) aunque el textarea no lleve la anotación (SET) num.
@@ -557,6 +625,23 @@ const DEFAULT_CARD_BACK = 'https://images-wixmp-ed30a86b8c4ca887773594c2.wixmp.c
 if (typeof state._previewBacksActive === 'undefined') {
     state._previewBacksActive = false;
 }
+// Reversos custom subidos por el usuario (desde la galería o desde una fila de
+// rango): se guardan aquí para que, una vez subidos, queden disponibles como
+// opción reutilizable en ambos sitios, no solo aplicados una vez.
+if (!Array.isArray(state._customBackPresets)) {
+    state._customBackPresets = [];
+}
+if (!Array.isArray(state._backRanges)) {
+    state._backRanges = [];
+}
+
+function getAllBackOptions() {
+    return BACK_PRESETS.concat(state._customBackPresets);
+}
+
+function registerCustomBackPreset(url, name) {
+    state._customBackPresets.push({ name, url });
+}
 
 function onDuplexChange() {
     const duplexMode = document.getElementById('pdf-duplex').value === 'yes';
@@ -578,135 +663,33 @@ function updateBulkBackPanel() {
         panel.classList.add('active');
         document.getElementById('bulk-select-count').textContent = selectedCount;
 
-        const presetsContainer = document.getElementById('back-presets-list');
-        if (presetsContainer && !presetsContainer.children.length) {
-            presetsContainer.innerHTML = BACK_PRESETS.map(p => `
-                <div class="back-preset-item" title="${p.name}" onclick="assignBackToSelected('${p.url}')">
-                    <img src="${p.url}" alt="${p.name}" />
-                </div>
-            `).join('');
-        }
+        renderBackPresetsGallery();
 
-        const rangeSelect = document.getElementById('range-back-select');
-        if (rangeSelect && rangeSelect.options.length <= 1) {
-            BACK_PRESETS.forEach(p => {
-                const opt = document.createElement('option');
-                opt.value = p.url;
-                opt.textContent = p.name;
-                rangeSelect.appendChild(opt);
-            });
+        // Primera vez que se activa el panel: sembrar un rango de ejemplo
+        // (1 a las primeras 4 cartas válidas) para que la sección no aparezca vacía.
+        if (!state._backRanges.length) {
+            const validCount = state.cards.filter(c => !c.error).length;
+            state._backRanges.push({ from: 1, to: Math.min(4, validCount) || 1, backUrl: getAllBackOptions()[0]?.url || '' });
         }
-
-        // Ajustamos los placeholders "Desde/Hasta" al tamaño real del mazo
-        const rangeTo = document.getElementById('range-to');
-        if (rangeTo && !rangeTo.value) rangeTo.placeholder = String(state.cards.length);
+        renderBackRanges();
     } else {
         panel.classList.remove('active');
     }
 }
 
-// ── Aplicar un reverso a TODAS las cartas de una vez ──────────────────────────
-function selectAllForBack() {
-    const validCards = state.cards.filter(c => !c.error);
-    if (!validCards.length) {
-        setLog(t('log_select_back_error'), 'error');
-        return;
-    }
-    state.cards.forEach(c => { if (!c.error) c._selectedForBack = true; });
-    renderPreview();
-    setLog(t('log_all_selected_back', validCards.length), 'ok');
-}
-
-// ── Asignación de reversos por rangos ─────────────────────────────────────────
-// state._backRanges: [{ from, to, url, label }]
-if (typeof state._backRanges === 'undefined') {
-    state._backRanges = [];
-}
-// URL temporal guardada cuando el usuario sube una imagen personalizada para un rango,
-// a la espera de que pulse "+ Añadir Rango"
-let _pendingRangeCustomUrl = null;
-
-function handleRangeCustomUpload(input) {
-    const file = input.files?.[0];
-    if (!file) return;
-    _pendingRangeCustomUrl = URL.createObjectURL(file);
-    // Reflejamos visualmente que hay una imagen personalizada lista para usarse
-    const select = document.getElementById('range-back-select');
-    if (select) select.value = '';
-    setLog(t('log_range_custom_ready'), 'ok');
-    input.value = '';
-}
-
-function addBackRange() {
-    const fromEl = document.getElementById('range-from');
-    const toEl   = document.getElementById('range-to');
-    const selectEl = document.getElementById('range-back-select');
-
-    const from = parseInt(fromEl.value, 10);
-    const to   = parseInt(toEl.value, 10);
-    const url  = _pendingRangeCustomUrl || selectEl.value;
-
-    if (!from || !to || from < 1 || to < from) {
-        setLog(t('log_range_invalid'), 'error');
-        return;
-    }
-    if (!url) {
-        setLog(t('log_range_no_back'), 'error');
-        return;
-    }
-
-    const preset = BACK_PRESETS.find(p => p.url === url);
-    const label = preset ? preset.name : t('back_range_custom_label');
-
-    state._backRanges.push({ from, to, url, label });
-    _pendingRangeCustomUrl = null;
-    selectEl.value = '';
-    fromEl.value = '';
-    toEl.value = '';
-
-    renderBackRangesList();
-}
-
-function renderBackRangesList() {
-    const list = document.getElementById('back-ranges-list');
-    if (!list) return;
-
-    list.innerHTML = state._backRanges.map((r, i) => `
-        <div class="back-range-row">
-            <img src="${r.url}" alt="${escHtml(r.label)}" />
-            <span class="range-label">${r.from} – ${r.to} → ${escHtml(r.label)}</span>
-            <button class="range-remove-btn" title="${escHtml(t('back_range_remove'))}" onclick="removeBackRange(${i})">✕</button>
+function renderBackPresetsGallery() {
+    const presetsContainer = document.getElementById('back-presets-list');
+    if (!presetsContainer) return;
+    presetsContainer.innerHTML = getAllBackOptions().map(p => `
+        <div class="back-preset-item" title="${escHtml(p.name)}" onclick="assignBackToSelected('${p.url}')">
+            <img src="${p.url}" alt="${escHtml(p.name)}" />
         </div>
     `).join('');
 }
 
-function removeBackRange(idx) {
-    state._backRanges.splice(idx, 1);
-    renderBackRangesList();
-}
-
-function applyBackRanges() {
-    if (!state._backRanges.length) {
-        setLog(t('log_range_none_defined'), 'error');
-        return;
-    }
-
-    let affected = 0;
-    state._backRanges.forEach(r => {
-        // Rangos en base 1 (tal y como se ven en el grid), inclusivos en ambos extremos
-        const startIdx = Math.max(0, r.from - 1);
-        const endIdx   = Math.min(state.cards.length - 1, r.to - 1);
-        for (let i = startIdx; i <= endIdx; i++) {
-            const card = state.cards[i];
-            if (!card || card.error) continue;
-            card.backUrl = r.url;
-            card._backBlob = null;
-            affected++;
-        }
-    });
-
+function selectAllForBack() {
+    state.cards.forEach(c => { if (!c.error) c._selectedForBack = true; });
     renderPreview();
-    setLog(t('log_ranges_applied', affected), affected ? 'ok' : 'error');
 }
 
 function assignBackToSelected(url) {
@@ -732,7 +715,13 @@ function handleCustomBackUpload(input) {
     const file = input.files?.[0];
     if (!file) return;
     const objectUrl = URL.createObjectURL(file);
+    // Se registra como preset reutilizable (aparece en la galería y en los
+    // selects de rango de ahora en adelante) y además se aplica de inmediato
+    // a la selección actual, como ya hacía antes.
+    registerCustomBackPreset(objectUrl, 'Custom ' + (state._customBackPresets.length + 1));
     assignBackToSelected(objectUrl);
+    renderBackPresetsGallery();
+    renderBackRanges();
     input.value = '';
 }
 
@@ -741,13 +730,92 @@ function clearBackSelection() {
     renderPreview();
 }
 
+// ── Asignar reversos por rango ────────────────────────────────────────────────
+function addBackRange() {
+    const validCount = state.cards.filter(c => !c.error).length;
+    const last = state._backRanges[state._backRanges.length - 1];
+    const from = last ? last.to + 1 : 1;
+    const to = Math.max(from, Math.min(validCount || from, from));
+    state._backRanges.push({ from, to, backUrl: getAllBackOptions()[0]?.url || '' });
+    renderBackRanges();
+}
+
+function removeBackRange(idx) {
+    state._backRanges.splice(idx, 1);
+    renderBackRanges();
+}
+
+function updateBackRangeField(idx, field, value) {
+    const r = state._backRanges[idx];
+    if (!r) return;
+    if (field === 'from' || field === 'to') {
+        r[field] = Math.max(1, parseInt(value, 10) || 1);
+    } else if (field === 'backUrl') {
+        r.backUrl = value;
+    }
+}
+
+function uploadBackRangeCustom(idx, input) {
+    const file = input.files?.[0];
+    if (!file) return;
+    const objectUrl = URL.createObjectURL(file);
+    registerCustomBackPreset(objectUrl, 'Custom ' + (state._customBackPresets.length + 1));
+    updateBackRangeField(idx, 'backUrl', objectUrl);
+    input.value = '';
+    renderBackPresetsGallery();
+    renderBackRanges();
+}
+
+function renderBackRanges() {
+    const list = document.getElementById('back-ranges-list');
+    if (!list) return;
+    const options = getAllBackOptions();
+    list.innerHTML = state._backRanges.map((r, i) => `
+        <div class="back-range-row">
+            <input type="number" class="back-range-input" min="1" value="${r.from}" onchange="updateBackRangeField(${i}, 'from', this.value)" />
+            <span class="back-range-sep">–</span>
+            <input type="number" class="back-range-input" min="1" value="${r.to}" onchange="updateBackRangeField(${i}, 'to', this.value)" />
+            <select class="back-range-select" onchange="updateBackRangeField(${i}, 'backUrl', this.value)">
+                ${options.map(o => `<option value="${escHtml(o.url)}"${o.url === r.backUrl ? ' selected' : ''}>${escHtml(o.name)}</option>`).join('')}
+            </select>
+            <button type="button" class="icon-btn" title="Custom image for this range" onclick="document.getElementById('back-range-file-${i}').click()">${svgIcon('image', 12)}</button>
+            <input type="file" id="back-range-file-${i}" accept="image/*" style="display:none" onchange="uploadBackRangeCustom(${i}, this)" />
+            <button type="button" class="icon-btn danger" title="Remove range" onclick="removeBackRange(${i})">${svgIcon('close', 12)}</button>
+        </div>
+    `).join('');
+}
+
+function applyBackRanges() {
+    if (!state._backRanges.length) {
+        setLog(t('log_no_ranges'), 'error');
+        return;
+    }
+    const validCards = state.cards.filter(c => !c.error);
+    let affected = 0;
+    state._backRanges.forEach(r => {
+        if (!r.backUrl) return;
+        const from = Math.max(1, Math.min(r.from, r.to));
+        const to = Math.max(r.from, r.to);
+        for (let pos = from; pos <= to; pos++) {
+            const card = validCards[pos - 1];
+            if (!card) continue;
+            card.backUrl = r.backUrl;
+            card._backBlob = null;
+            affected++;
+        }
+    });
+    setLog(t('log_ranges_applied', affected), 'ok');
+    renderPreview();
+}
+
 // REQUISITO 2 (Solución): Forzar el refresco de las imágenes de reverso con fallback inmediato
 function toggleBackPreviewMode() {
     state._previewBacksActive = !state._previewBacksActive;
     const btn = document.getElementById('btn-toggle-back-preview');
-    if (btn) {
-        // Traduce dinámicamente el botón dependiendo del estado del "ojo"
-        btn.textContent = state._previewBacksActive ? t('btn_view_fronts') : t('btn_preview_backs');
+    const label = document.getElementById('btn-toggle-back-preview-label');
+    if (btn && label) {
+        // Traduce dinámicamente el texto del botón (el icono se queda fijo)
+        label.textContent = state._previewBacksActive ? t('btn_view_fronts') : t('btn_preview_backs');
         if (state._previewBacksActive) {
             btn.classList.add('btn-gold');
         } else {
