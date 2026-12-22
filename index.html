@@ -6,7 +6,10 @@
     <title>Proxymancer | Proxy Studio</title>
     <link rel="stylesheet" href="css/styles.css" />
     <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700;800&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+    <!-- Mana font: iconos de símbolos de maná ({W}{U}{B}{R}{G}, genéricos, X/Y/Z, tap/untap...) -->
+    <link href="https://cdn.jsdelivr.net/npm/mana-font@1.18.0/css/mana.css" rel="stylesheet" type="text/css" />
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" defer></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.2/jszip.min.js" defer></script>
     <style>
         /* ── Drop zone feedback ──────────────────────────────────────────── */
         #preview-grid.drop-active {
@@ -119,7 +122,7 @@
             position: relative;
         }
         .help-example-label {
-            font-size: 0.68rem;
+            font-size: 0.75rem;
             font-weight: 700;
             text-transform: uppercase;
             letter-spacing: 0.08em;
@@ -202,6 +205,7 @@
             pointer-events: none;
             user-select: none;
         }
+
     </style>
 </head>
 <body>
@@ -251,21 +255,248 @@
         </div>
     </div>
 
+    <div class="modal-overlay" id="editor-modal">
+        <!-- Panel de capas: hermano del modal (no hijo), para poder abrirse en el
+             hueco exterior a su izquierda sin que el overflow:hidden del modal
+             ni su transform de apertura lo recorten. -->
+        <div class="ed-layers-external" id="ed-layers-external">
+            <div class="ed-layers-external-header">
+                <span data-i18n="editor_layers_summary">Layers</span>
+                <button type="button" class="header-btn" onclick="toggleLayersPanel(false)">✕</button>
+            </div>
+            <div class="ed-layers-panel" id="ed-tabs"></div>
+            <div class="ed-row" style="gap:8px; margin-top:6px">
+                <button class="header-btn" onclick="editorAddLayer()" style="flex:1" data-i18n="editor_add_layer">+ Add Layer</button>
+                <button class="header-btn" onclick="editorDuplicateLayer()" style="flex:1" data-i18n-title="editor_duplicate_title" title="Duplicate layer (Ctrl+D)">⧉ <span data-i18n="editor_duplicate">Duplicate</span></button>
+                <button class="header-btn" onclick="editorRemoveLayer()" style="flex:1; color:var(--error)" data-i18n="editor_del_layer">✕ Remove</button>
+            </div>
+        </div>
+        <div class="modal editor-modal-inner">
+            <div class="modal-header">
+                <div>
+                    <div class="modal-title" data-i18n="editor_title">Card Editor</div>
+                    <div class="modal-card-name" id="ed-modal-name">—</div>
+                </div>
+                <div class="ed-row" style="gap:6px">
+                    <button class="header-btn" onclick="editorUndo()" data-i18n-title="editor_undo_title" title="Undo (Ctrl+Z)">↶</button>
+                    <button class="header-btn" onclick="editorRedo()" data-i18n-title="editor_redo_title" title="Redo (Ctrl+Shift+Z)">↷</button>
+                    <button class="header-btn" onclick="closeCardEditor()">✕</button>
+                </div>
+            </div>
+            <div class="editor-body">
+                <!-- Left: canvas -->
+                <div class="editor-preview">
+                    <div class="ed-zoom-toolbar">
+                        <button class="ed-tool-btn" onclick="editorZoom(-1)" data-i18n-title="editor_zoom_out_title" title="Zoom out">−</button>
+                        <span id="ed-zoom-val" class="ed-val-badge">100%</span>
+                        <button class="ed-tool-btn" onclick="editorZoom(1)" data-i18n-title="editor_zoom_in_title" title="Zoom in">+</button>
+                        <button class="ed-tool-btn" onclick="editorZoomReset()" data-i18n="editor_zoom_reset" data-i18n-title="editor_zoom_reset_title" title="Reset zoom">Reset</button>
+                    </div>
+                    <div class="editor-canvas-scroll" id="editor-canvas-scroll">
+                        <div class="editor-canvas-wrap">
+                            <canvas id="editor-canvas"></canvas>
+                        </div>
+                    </div>
+                    <p class="editor-preview-hint" data-i18n="editor_preview_hint">Click a layer to select · Drag to reposition</p>
+                    <p class="editor-preview-hint" data-i18n="editor_zoom_hint">Ctrl/Cmd + wheel to zoom (centered on cursor) · middle-click to pan</p>
+                    <!-- La lista de capas ahora vive en la columna derecha (ed-layers-details),
+                         como panel flotante que se abre hacia este lado. -->
+                </div>
+                <!-- Right: controls -->
+                <div class="editor-fields">
+                    <!-- El panel de capas se abre fuera del modal, en el hueco a su izquierda -->
+                    <button type="button" class="header-btn ed-layers-toggle-btn" id="ed-layers-toggle-btn" onclick="toggleLayersPanel()" style="align-self:flex-start">
+                        <span data-i18n="editor_layers_summary">Layers</span> <span class="ed-layers-toggle-arrow">▾</span>
+                    </button>
+                    <!-- Toolbar: modo pincel / imagen -->
+                    <div class="ed-toolbar">
+                        <button class="ed-tool-btn active" id="ed-tool-move" onclick="editorSetTool('move')" data-i18n-title="editor_tool_move_title" title="Move/Edit layers"><svg class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/></svg> <span data-i18n="editor_tool_move">Move</span></button>
+                        <button class="ed-tool-btn" id="ed-tool-paint" onclick="editorSetTool('paint')" data-i18n-title="editor_tool_paint_title" title="Paint brush"><svg class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 21c-2 0-3-1-3-3 1 0 2-1 2-2 0-2 1-3 3-3s3 1 3 3-1 3-3 3c-1 0-1.5.5-2 2z"/><path d="M9.5 13.5 19 4a1.4 1.4 0 0 1 2 2l-9.5 9.5"/></svg> <span data-i18n="editor_tool_paint">Paint</span></button>
+                        <button class="ed-tool-btn" id="ed-tool-erase" onclick="editorSetTool('erase')" data-i18n-title="editor_tool_erase_title" title="Eraser"><svg class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13 9 22H4l-1.5-1.5a2 2 0 0 1 0-2.8L13 7.2a2 2 0 0 1 2.8 0l2.2 2.2a2 2 0 0 1 0 2.8L12 18"/><path d="M8 22h12"/></svg> <span data-i18n="editor_tool_erase">Erase</span></button>
+                        <div style="flex:1"></div>
+                        <button class="header-btn" onclick="editorAddImageLayer()" data-i18n-title="editor_add_image_title" title="Add image layer"><svg class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg> <span data-i18n="editor_add_image_short">Image</span></button>
+                        <button class="header-btn" onclick="editorClearPaint()" data-i18n-title="editor_clear_paint_title" title="Clear all paint" style="color:var(--error)">✕ <span data-i18n="editor_clear_paint">Clear Paint</span></button>
+                    </div>
+
+                    <!-- Brush controls: popover flotante, solo visible en modo paint/erase -->
+                    <div class="ed-brush-panel" id="ed-brush-panel">
+                        <div class="ed-row" style="gap:12px; align-items:center; flex-wrap:wrap">
+                            <div class="editor-field-group" style="flex:0 0 auto">
+                                <label data-i18n="editor_brush_color">Color</label>
+                                <input id="ed-brush-color" type="color" class="ed-colorpick" value="#ff0000" />
+                            </div>
+                            <div class="editor-field-group" style="flex:1; min-width:100px">
+                                <label><span data-i18n="editor_size">Size</span> <span id="ed-brush-size-val" class="ed-val-badge">12</span></label>
+                                <input id="ed-brush-size" type="range" min="1" max="80" value="12" class="ed-slider" />
+                            </div>
+                            <div class="editor-field-group" style="flex:1; min-width:100px">
+                                <label><span data-i18n="editor_opacity">Opacity</span> <span id="ed-brush-opacity-val" class="ed-val-badge">100%</span></label>
+                                <input id="ed-brush-opacity" type="range" min="0.05" max="1" step="0.05" value="1" class="ed-slider" />
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Active field controls: texto -->
+                    <div class="ed-field-panel" id="ed-text-panel">
+                        <div class="editor-field-group">
+                            <label data-i18n="editor_text">Text</label>
+                            <textarea id="ed-text" class="editor-input editor-textarea" rows="3"></textarea>
+                            <p class="editor-field-hint" data-i18n="editor_mana_hint">Mana symbols: {W}{U}{B}{R}{G} colors, {1}{2}... generic, {X}. Hybrid: {W/U}. Hybrid generic: {2/W}. Phyrexian: {W/P}. They render as icons automatically.</p>
+                        </div>
+                        <div class="ed-row">
+                            <div class="editor-field-group" style="flex:1">
+                                <label data-i18n="editor_font">Font</label>
+                                <select id="ed-font" class="editor-input">
+                                    <option value="sans-serif" data-i18n="editor_font_sans">Sans-serif</option>
+                                    <option value="serif" data-i18n="editor_font_serif">Serif</option>
+                                    <option value="monospace" data-i18n="editor_font_mono">Monospace</option>
+                                    <option value="Palatino, serif">Palatino</option>
+                                    <option value="Cinzel, serif">Cinzel</option>
+                                    <option value="Impact, sans-serif">Impact</option>
+                                </select>
+                            </div>
+                            <div class="editor-field-group" style="width:72px">
+                                <label data-i18n="editor_size">Size</label>
+                                <input id="ed-size" type="number" class="editor-input" min="6" max="96" value="18" />
+                            </div>
+                        </div>
+                        <div class="ed-row" style="flex-wrap:wrap; row-gap:10px">
+                            <div class="editor-field-group" style="flex:1; min-width:150px">
+                                <label data-i18n="editor_color">Text color</label>
+                                <div class="ed-color-row">
+                                    <input id="ed-color" type="color" class="ed-colorpick" value="#000000" />
+                                    <input id="ed-color-hex" type="text" class="editor-input" style="width:80px" value="#000000" />
+                                </div>
+                            </div>
+                            <div class="editor-field-group" style="flex:0 0 auto; align-items:center; gap:6px; flex-direction:row; padding-top:20px">
+                                <input id="ed-bold" type="checkbox" />
+                                <label for="ed-bold" style="text-transform:none;font-weight:normal" data-i18n="editor_bold">Bold</label>
+                                <input id="ed-italic" type="checkbox" style="margin-left:8px" />
+                                <label for="ed-italic" style="text-transform:none;font-weight:normal" data-i18n="editor_italic">Italic</label>
+                            </div>
+                            <div class="editor-field-group" style="flex:0 0 auto; padding-top:20px">
+                                <div class="ed-row" style="gap:4px">
+                                    <button type="button" class="ed-tool-btn ed-align-btn active" id="ed-align-left" onclick="editorSetAlign('left')" data-i18n-title="editor_align_left_title" title="Align left">◀≡</button>
+                                    <button type="button" class="ed-tool-btn ed-align-btn" id="ed-align-center" onclick="editorSetAlign('center')" data-i18n-title="editor_align_center_title" title="Align center">≡</button>
+                                    <button type="button" class="ed-tool-btn ed-align-btn" id="ed-align-right" onclick="editorSetAlign('right')" data-i18n-title="editor_align_right_title" title="Align right">≡▶</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="ed-row">
+                            <div class="editor-field-group" style="flex:1">
+                                <label data-i18n="editor_bg">Background</label>
+                                <div class="ed-color-row">
+                                    <input id="ed-bg-toggle" type="checkbox" data-i18n-title="editor_bg_enable_title" title="Enable background" />
+                                    <input id="ed-bg-color" type="color" class="ed-colorpick" value="#ffffff" />
+                                    <input id="ed-bg-hex" type="text" class="editor-input" style="width:80px" value="#ffffff" />
+                                    <span style="font-size:0.75rem;color:var(--text-muted);white-space:nowrap" data-i18n="editor_opacity">Opacity</span>
+                                    <input id="ed-bg-opacity" type="range" min="0" max="1" step="0.05" value="0.8" style="width:70px" />
+                                    <span id="ed-bg-opacity-val" style="font-size:0.75rem;color:var(--text-muted);width:28px">80%</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="editor-field-group">
+                            <label>X <span id="ed-x-val" class="ed-val-badge">50%</span></label>
+                            <input id="ed-x" type="range" min="0" max="100" value="50" step="0.5" class="ed-slider" />
+                        </div>
+                        <div class="editor-field-group">
+                            <label>Y <span id="ed-y-val" class="ed-val-badge">50%</span></label>
+                            <input id="ed-y" type="range" min="0" max="100" value="50" step="0.5" class="ed-slider" />
+                        </div>
+                        <div class="editor-field-group">
+                            <label data-i18n="editor_width">Max width <span id="ed-w-val" class="ed-val-badge">80%</span></label>
+                            <input id="ed-w" type="range" min="10" max="100" value="80" step="1" class="ed-slider" />
+                        </div>
+                        <div class="ed-row" style="gap:8px; margin-top:4px">
+                            <button class="header-btn" onclick="editorResetTextBox()" style="flex:1" data-i18n-title="editor_reset_box_title" title="Drag the gold corner handles to resize it manually">↺ <span data-i18n="editor_reset_box">Auto box size</span></button>
+                        </div>
+                    </div>
+
+                    <!-- Image layer controls -->
+                    <div class="ed-field-panel" id="ed-img-panel" style="display:none">
+                        <div class="editor-field-group">
+                            <label data-i18n="editor_img_upload">Image file</label>
+                            <input id="ed-img-file" type="file" accept="image/*" class="editor-input" style="padding:4px" />
+                        </div>
+                        <div class="editor-field-group">
+                            <label>X <span id="ed-ix-val" class="ed-val-badge">10%</span></label>
+                            <input id="ed-ix" type="range" min="0" max="100" value="10" step="0.5" class="ed-slider" />
+                        </div>
+                        <div class="editor-field-group">
+                            <label>Y <span id="ed-iy-val" class="ed-val-badge">10%</span></label>
+                            <input id="ed-iy" type="range" min="0" max="100" value="10" step="0.5" class="ed-slider" />
+                        </div>
+                        <div class="editor-field-group">
+                            <label><span data-i18n="editor_img_width">Width</span> <span id="ed-iw-val" class="ed-val-badge">40%</span></label>
+                            <div style="display:flex; align-items:center; gap:6px">
+                                <input id="ed-iw" type="range" min="1" max="100" value="40" step="0.5" class="ed-slider" style="flex:1" />
+                                <button type="button" id="ed-aspect-lock" class="ed-tool-btn" onclick="editorToggleAspectLock()" data-i18n-title="editor_aspect_lock_title" title="Lock aspect ratio" style="flex:0 0 auto; padding:5px 8px"><svg class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17H7A5 5 0 0 1 7 7h2M15 7h2a5 5 0 1 1 0 10h-2M8 12h8"/></svg></button>
+                            </div>
+                        </div>
+                        <div class="editor-field-group">
+                            <label><span data-i18n="editor_img_height">Height</span> <span id="ed-ih-val" class="ed-val-badge">40%</span></label>
+                            <input id="ed-ih" type="range" min="1" max="100" value="40" step="0.5" class="ed-slider" />
+                        </div>
+                        <div class="editor-field-group">
+                            <label><span data-i18n="editor_opacity">Opacity</span> <span id="ed-io-val" class="ed-val-badge">100%</span></label>
+                            <input id="ed-io" type="range" min="0.05" max="1" step="0.05" value="1" class="ed-slider" />
+                        </div>
+                        <div class="editor-field-group">
+                            <label><span data-i18n="editor_rotation">Rotation</span> <span id="ed-irot-val" class="ed-val-badge">0°</span></label>
+                            <input id="ed-irot" type="range" min="-180" max="180" value="0" step="1" class="ed-slider" />
+                        </div>
+                        <div class="ed-row" style="gap:8px">
+                            <button class="header-btn" onclick="editorNudgeRotation(-15)" style="flex:1" data-i18n-title="editor_rotate_left_title" title="Rotate 15° left">↺ 15°</button>
+                            <button class="header-btn" onclick="editorNudgeRotation(0, true)" style="flex:1" data-i18n-title="editor_rotate_reset_title" title="Remove rotation">0°</button>
+                            <button class="header-btn" onclick="editorNudgeRotation(15)" style="flex:1" data-i18n-title="editor_rotate_right_title" title="Rotate 15° right">↻ 15°</button>
+                        </div>
+                        <div class="ed-row" style="gap:8px; margin-top:4px">
+                            <button class="header-btn" onclick="editorResetImageTransform()" style="flex:1" data-i18n-title="editor_reset_img_title" title="Reset position, size, rotation and opacity">↺ <span data-i18n="editor_reset_img">Reset image</span></button>
+                        </div>
+                    </div>
+
+                    <!-- Paint layer controls: se pinta directamente sobre el lienzo con las
+                         herramientas Pintar/Borrar de arriba; aquí solo un aviso y limpiar esta capa -->
+                    <div class="ed-field-panel" id="ed-paint-panel" style="display:none">
+                        <div class="editor-field-hint" data-i18n="editor_paint_layer_hint">
+                            This layer holds brush strokes. Use the Paint/Erase tools above to draw on it.
+                        </div>
+                        <div class="ed-row" style="gap:8px; margin-top:8px">
+                            <button class="header-btn" onclick="editorClearActivePaintLayer()" style="flex:1; color:var(--error)" data-i18n="editor_clear_layer_paint">✕ Clear this layer</button>
+                        </div>
+                    </div>
+
+                    <!-- Hidden file input for image layers -->
+                    <input id="ed-img-file-hidden" type="file" accept="image/*" style="display:none" />
+
+                    <div class="editor-field-hint" style="margin-top:8px" data-i18n="editor_note">
+                        Empty text hides the layer. Drag text on canvas to reposition.
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer" style="padding:16px 24px; border-top:1px solid var(--border); display:flex; justify-content:flex-end; gap:12px; background:var(--bg-alt);">
+                <button class="header-btn" onclick="editorReset()" data-i18n="editor_reset">Reset</button>
+                <button class="header-btn" onclick="closeCardEditor()" data-i18n="btn_cancel">Cancel</button>
+                <button class="btn btn-gold" onclick="editorSave()" style="width:auto; padding:8px 24px;" data-i18n="editor_save">Save Card</button>
+            </div>
+        </div>
+    </div>
+
     <header>
         <div class="brand">
             <div class="logo-icon"></div>
             <div>
                 <h1>Proxymancer <span> Proxy Studio</span></h1>
-                Created by <a href="https://x.com/CPlaneswalkers" target="_blank" style="color: var(--gold); font-weight: bold;">@CPlaneswalkers</a>
+                Created by <a href="https://x.com/SrWolframio" target="_blank" style="color: var(--gold); font-weight: bold;">@SrWolframio</a>
             </div>
         </div>
         <div class="header-actions">
             <button class="theme-toggle" onclick="toggleHelpPanel()" id="help-btn" title="Help">
-                <span>?</span> <span data-i18n="help_btn">Help</span>
+                <span>?</span> <span class="btn-label" data-i18n="help_btn">Help</span>
             </button>
             <div class="lang-selector">
                 <button class="theme-toggle lang-btn" onclick="toggleLangMenu()" id="lang-btn">
-                    <span ></span> <span id="lang-label">EN</span>
+                    <span id="lang-flag">🇬🇧</span> <span id="lang-label" class="btn-label">EN</span>
                 </button>
                 <div class="lang-menu" id="lang-menu">
                     <button onclick="setLang('en')"> English</button>
@@ -276,16 +507,16 @@
                 </div>
             </div>
             <button class="theme-toggle" onclick="toggleTheme()" id="theme-btn">
-                <span id="theme-icon">🌙</span> <span id="theme-label" data-i18n="theme_dark">Dark</span>
+                <span id="theme-icon"><svg class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></span> <span id="theme-label" class="btn-label" data-i18n="theme_dark">Dark</span>
             </button>
         </div>
     </header>
 
     <div id="beta-banner">
-        <span class="beta-banner-icon">⚠</span>
+        <span class="beta-banner-icon"><svg class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg></span>
         <span>
             <span data-i18n="beta_notice_pre"></span>
-            <a href="https://x.com/CPlaneswalkers" target="_blank">@CPlaneswalkers</a>
+            <a href="https://x.com/SrWolframio" target="_blank">@SrWolframio</a>
             <span data-i18n="beta_notice_post"></span>
         </span>
         <button class="beta-banner-close" onclick="this.parentElement.style.display='none'" title="Dismiss">✕</button>
@@ -306,6 +537,10 @@
             <span data-i18n="btn_custom_upload">Add Custom Card</span>
         </button>
         <input type="file" id="custom-img-input" accept="image/*" multiple style="display:none" onchange="handleCustomUpload(this)" />
+        <button type="button" class="action-bar-btn action-bar-secondary" id="btn-images" onclick="downloadCardImages()" disabled>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+            <span data-i18n="btn_images">Download Images</span>
+        </button>
         <button type="button" class="action-bar-btn action-bar-gold" id="btn-pdf" onclick="generatePDF()" disabled>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>
             <span data-i18n="btn_pdf">Generate PDF</span>
@@ -344,9 +579,21 @@
                 </select>
             </div>
 
-<div class="control-group">
-                <label class="field-label" data-i18n="label_pdf">PDF Print Settings</label>
+            <div class="stats">
+                <div class="stat-block"><div class="stat-val" id="stat-unique">0</div><div class="stat-lbl" data-i18n="stat_unique">Unique</div></div>
+                <div class="stat-block"><div class="stat-val" id="stat-total">0</div><div class="stat-lbl" data-i18n="stat_total">Total</div></div>
+                <div class="stat-block"><div class="stat-val" id="stat-pages">0</div><div class="stat-lbl" data-i18n="stat_pages">Pages</div></div>
+            </div>
+
+            <div class="control-group" style="gap:10px;">
+                <div class="progress-wrap"><div id="progress-bar"></div></div>
+                <div id="log" data-i18n="log_init">Enter a structured decklist to initialize the forge.</div>
+            </div>
+
+<details class="control-group settings-accordion" open>
+                <summary class="field-label" data-i18n="label_pdf">PDF Print Settings <svg class="chev icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></summary>
                 <div class="pdf-options-grid">
+                    <div class="pdf-opt-group-label" data-i18n="pdf_group_sheet">Sheet</div>
                     <div class="pdf-opt-label">
                         <span data-i18n="pdf_scale">Scale</span>
                         <select id="pdf-size">
@@ -355,17 +602,40 @@
                         </select>
                     </div>
                     <div class="pdf-opt-label">
+                        <span data-i18n="pdf_paper">Paper</span>
+                        <select id="pdf-paper">
+                            <option value="a4" data-i18n="opt_paper_a4">A4 Standard</option>
+                            <option value="letter" data-i18n="opt_paper_letter">US Letter</option>
+                        </select>
+                    </div>
+                    <div class="pdf-opt-label">
+                        <span data-i18n="pdf_gap">Card Gap</span>
+                        <select id="pdf-gap">
+                            <option value="0" data-i18n="opt_gap_0">None (0mm)</option>
+                            <option value="0.1" data-i18n="opt_gap_01">0.1mm</option>
+                            <option value="0.2" data-i18n="opt_gap_02">0.2mm</option>
+                            <option value="0.3" data-i18n="opt_gap_min" selected>Minimal (0.3mm)</option>
+                            <option value="1" data-i18n="opt_gap_1">1mm</option>
+                            <option value="2" data-i18n="opt_gap_2">2mm</option>
+                            <option value="3" data-i18n="opt_gap_3">3mm</option>
+                            <option value="5" data-i18n="opt_gap_5">5mm</option>
+                        </select>
+                    </div>
+                    <div class="pdf-opt-label">
+                        <span data-i18n="pdf_quality">Resolution (DPI)</span>
+                        <select id="pdf-quality">
+                            <option value="150" data-i18n="opt_quality_std">150 DPI Fast</option>
+                            <option value="300" data-i18n="opt_quality_high" selected>300 DPI High-Res</option>
+                            <option value="600" data-i18n="opt_quality_ultra">600 DPI Ultra-Res (Slow)</option>
+                        </select>
+                    </div>
+
+                    <div class="pdf-opt-group-label" data-i18n="pdf_group_cutting">Cutting</div>
+                    <div class="pdf-opt-label">
                         <span data-i18n="pdf_bleed">Bleed</span>
                         <select id="pdf-bleed">
                             <option value="none" data-i18n="opt_bleed_none">No Bleed</option>
                             <option value="mm2" data-i18n="opt_bleed_mm2">2mm Professional</option>
-                        </select>
-                    </div>
-                    <div class="pdf-opt-label">
-                        <span data-i18n="pdf_dfc">DFC Cards</span>
-                        <select id="pdf-dfc">
-                            <option value="both" data-i18n="opt_dfc_both">Both Faces</option>
-                            <option value="checklist" data-i18n="opt_dfc_checklist">Front Only</option>
                         </select>
                     </div>
                     <div class="pdf-opt-label">
@@ -384,40 +654,25 @@
                             <option value="thick" data-i18n="opt_border_thick">Thick (0.8mm)</option>
                         </select>
                     </div>
+
+                    <div class="pdf-opt-group-label" data-i18n="pdf_group_cards">Cards</div>
                     <div class="pdf-opt-label">
-                        <span data-i18n="pdf_quality">Resolution (DPI)</span>
-<select id="pdf-quality">
-    <option value="150" data-i18n="opt_quality_std">Render Rápido</option>
-    <option value="300" data-i18n="opt_quality_high" selected>Alta Resolución</option>
-    <option value="600" data-i18n="opt_quality_ultra">Calidad Máxima (600 DPI)</option>
-</select>
-                    </div>
-                    <div class="pdf-opt-label">
-                        <span data-i18n="pdf_paper">Paper</span>
-                        <select id="pdf-paper">
-                            <option value="a4" data-i18n="opt_paper_a4">A4 Standard</option>
-                            <option value="letter" data-i18n="opt_paper_letter">US Letter</option>
+                        <span data-i18n="pdf_dfc">DFC Cards</span>
+                        <select id="pdf-dfc">
+                            <option value="both" data-i18n="opt_dfc_both">Both Faces</option>
+                            <option value="checklist" data-i18n="opt_dfc_checklist">Front Only</option>
                         </select>
                     </div>
                     <div class="pdf-opt-label">
-                        <span data-i18n="pdf_gap">Card Gap</span>
-                        <select id="pdf-gap">
-                            <option value="0" data-i18n="opt_gap_0">None (0mm)</option>
-                             <option value="0.2" data-i18n="opt_gap_02" selected>Minimal 0.2mm</option>
-                            <option value="1" data-i18n="opt_gap_1">1mm</option>
-                            <option value="2" data-i18n="opt_gap_2">2mm</option>
-                            <option value="3" data-i18n="opt_gap_3">3mm</option>
-                            <option value="5" data-i18n="opt_gap_5">5mm</option>
+                        <span data-i18n="pdf_duplex">Duplex Print</span>
+                        <select id="pdf-duplex" onchange="onDuplexChange()">
+                            <option value="no" data-i18n="opt_duplex_no">Single-sided</option>
+                            <option value="yes" data-i18n="opt_duplex_yes">Double-sided (Mirror)</option>
                         </select>
                     </div>
-<div class="pdf-opt-label">
-    <span data-i18n="pdf_duplex">Duplex Print</span>
-    <select id="pdf-duplex" onchange="onDuplexChange()">
-        <option value="no" data-i18n="opt_duplex_no">Single-sided</option>
-        <option value="yes" data-i18n="opt_duplex_yes">Double-sided (Mirror)</option>
-    </select>
-</div>
-                    <div class="pdf-opt-label" style="grid-column:1/-1; display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+
+                    <div class="pdf-opt-group-label" data-i18n="pdf_group_extras">Extras</div>
+                    <div class="pdf-opt-label" style="grid-column:1/-1; display:grid; grid-template-columns:1fr 1fr; gap:6px 10px;">
                         <label class="toggle-row">
                             <input type="checkbox" id="pdf-skip-basics" />
                             <span class="toggle-knob"></span>
@@ -435,18 +690,7 @@
                         </label>
                     </div>
                 </div>
-            </div>
-
-            <div class="stats">
-                <div class="stat-block"><div class="stat-val" id="stat-unique">0</div><div class="stat-lbl" data-i18n="stat_unique">Unique</div></div>
-                <div class="stat-block"><div class="stat-val" id="stat-total">0</div><div class="stat-lbl" data-i18n="stat_total">Total</div></div>
-                <div class="stat-block"><div class="stat-val" id="stat-pages">0</div><div class="stat-lbl" data-i18n="stat_pages">Pages</div></div>
-            </div>
-
-            <div class="control-group" style="gap:10px;">
-                <div class="progress-wrap"><div id="progress-bar"></div></div>
-                <div id="log" data-i18n="log_init">Enter a structured decklist to initialize the forge.</div>
-            </div>
+            </details>
 
 
         </div>
@@ -466,7 +710,7 @@
         <span class="preview-title" data-i18n="preview_title">Workspace and Composition</span>
         <div style="display: flex; align-items: center; gap: 12px; margin-left: auto;">
             <button class="btn-action-sec" id="btn-update-arts" onclick="updateAllToLatestArts()">
-                <span>🔄</span>
+                <span><svg class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7M21 3v6h-6"/></svg></span>
                 <span data-i18n="btn_latest_art">Update to Latest Arts</span>
             </button>
             <span class="preview-title" id="preview-count" style="color:var(--gold); font-weight:700;"></span>
@@ -483,37 +727,38 @@
         <div id="back-presets-list" class="back-presets-gallery"></div>
     </div>
     
-    <button class="btn-action-sec" onclick="document.getElementById('custom-back-input').click()">+ Custom Image</button>
+    <button class="btn-action-sec" onclick="document.getElementById('custom-back-input').click()" data-i18n="btn_custom_back">+ Custom Image</button>
     <input type="file" id="custom-back-input" accept="image/*" style="display:none" onchange="handleCustomBackUpload(this)" />
 
-    <button class="btn-action-sec" id="btn-select-all-back" onclick="selectAllForBack()" data-i18n="btn_select_all_back">🗂️ Seleccionar Todas</button>
-    <button class="btn-action-sec" id="btn-toggle-back-preview" onclick="toggleBackPreviewMode()" data-i18n="btn_preview_backs">👁️ Previsualizar Reversos</button>
+    <button class="btn-action-sec" onclick="selectAllForBack()">
+        <svg class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        <span data-i18n="btn_select_all_back">Select All</span>
+    </button>
+
+    <button class="btn-action-sec" id="btn-toggle-back-preview" onclick="toggleBackPreviewMode()">
+        <svg class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>
+        <span id="btn-toggle-back-preview-label" data-i18n="btn_preview_backs">Preview Backs</span>
+    </button>
     <button class="btn-action-sec btn-right-align" onclick="clearBackSelection()" data-i18n="btn_clear_back_sel">Limpiar Selección</button>
 
     <div class="back-warning-notice">
-        <span>⚠️</span>
+        <span><svg class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg></span>
         <span data-i18n="back_warning_notice">Modo Reverso Activo: Al hacer clic sobre las cartas las seleccionas para cambiar su dorso. Si deseas modificar su arte, idioma o edición original, desactiva momentáneamente la opción "Doble Cara (Duplex)" en el panel izquierdo para abrir el editor.</span>
     </div>
 
-    <!-- ── Asignación de reversos por rangos ────────────────────────────────── -->
-    <div class="bulk-back-group back-ranges-block">
-        <span class="field-label" data-i18n="back_ranges_title">Asignar reversos por rangos (ej. 1-50, 51-70...)</span>
-
-        <div class="back-range-form">
-            <input type="number" id="range-from" class="range-num-input" min="1" placeholder="1" />
-            <span class="range-dash">–</span>
-            <input type="number" id="range-to" class="range-num-input" min="1" placeholder="50" />
-            <select id="range-back-select">
-                <option value="" data-i18n="back_range_choose">Elegir reverso...</option>
-            </select>
-            <button class="btn-action-sec" onclick="document.getElementById('range-custom-input').click()" data-i18n="back_range_custom_btn">+ Personalizado</button>
-            <input type="file" id="range-custom-input" accept="image/*" style="display:none" onchange="handleRangeCustomUpload(this)" />
-            <button class="btn-action-sec btn-gold" onclick="addBackRange()" data-i18n="back_range_add">+ Añadir Rango</button>
+    <div class="back-range-section">
+        <span class="field-label" data-i18n="back_range_title">Assign backs by range (e.g. 1-50, 51-70...)</span>
+        <div id="back-ranges-list"></div>
+        <div class="back-range-actions">
+            <button class="btn-action-sec" onclick="addBackRange()">
+                <svg class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+                <span data-i18n="btn_add_range">Add Range</span>
+            </button>
+            <button class="btn-action-sec btn-gold btn-right-align" onclick="applyBackRanges()">
+                <svg class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                <span data-i18n="btn_apply_ranges">Apply Ranges to Cards</span>
+            </button>
         </div>
-
-        <div id="back-ranges-list" class="back-ranges-list"></div>
-
-        <button class="btn-action-sec btn-right-align" onclick="applyBackRanges()" data-i18n="back_range_apply">✓ Aplicar Rangos a las Cartas</button>
     </div>
 </div>
 
@@ -540,6 +785,7 @@
     <script src="js/state.js" defer></script>
     <script src="js/api.js" defer></script>
     <script src="js/ui.js" defer></script>
+    <script src="js/editor.js" defer></script>
     <script src="js/pdf.js" defer></script>
     <script src="js/drop.js" defer></script>
     <script src="js/app.js" defer></script>
@@ -610,6 +856,19 @@
                 <div class="help-section">
                     <p data-i18n="help_s5_p1">Click <strong>Add Custom Card</strong> to upload your own images (PNG, JPG, WebP). They will appear in the grid and be included in the PDF.</p>
                     <p data-i18n="help_s5_p2">Custom cards are not linked to Scryfall, so they won't appear in the decklist textarea and won't be affected by Sync or language changes.</p>
+                </div>
+            </details>
+
+            <!-- 5b. Editor de cartas -->
+            <details>
+                <summary data-i18n="help_edit_title">🖌️ Use the Card Editor</summary>
+                <div class="help-section">
+                    <p data-i18n="help_edit_p1">Click the edit icon on any card to open the Card Editor. Each card comes with five pre-made text layers — Name, Type, Rules, Flavor and Power/Toughness — plus optional image layers you can add yourself.</p>
+                    <p data-i18n="help_edit_p2">Switch between layers using the list below the preview. Type in a layer to make it appear over the original art; leave it empty to keep the original untouched in that spot.</p>
+                    <p data-i18n="help_edit_p3">Drag a layer to move it, or drag its corner handles to resize it — image layers also get a rotation handle. Hold <strong>Shift</strong> while resizing an image to keep its proportions, or <strong>Alt</strong> while dragging to ignore the alignment guides.</p>
+                    <p data-i18n="help_edit_p4">Use <strong>Paint</strong> to draw freehand over the art (useful for covering small details) and <strong>Erase</strong> to remove paint strokes. <strong>Ctrl/Cmd + Z</strong> undoes any change, <strong>Ctrl/Cmd + Shift + Z</strong> redoes it.</p>
+                    <p data-i18n="help_edit_p5">Each layer can be locked (🔒 prevents moving/resizing) or hidden (👁 removes it from the card) using the icons next to its name — and reordered with the ▲▼ arrows to control what's drawn on top.</p>
+                    <p data-i18n="help_edit_p6">Mana symbols like {W}{U}{B}{R}{G}, hybrid {W/U} and Phyrexian {W/P} render automatically as icons in any text field.</p>
                 </div>
             </details>
 
