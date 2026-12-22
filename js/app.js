@@ -52,6 +52,7 @@ async function loadDeck() {
         state.cards = [];
         document.getElementById('btn-load').disabled = true;
         document.getElementById('btn-pdf').disabled = true;
+        document.getElementById('btn-images').disabled = true;
 
         const uniqueNames = [...new Map(parsed.map(p => [normalizeCardName(p.name), p])).values()];
 
@@ -283,7 +284,10 @@ async function loadDeck() {
             document.getElementById('step-4').classList.add('active');
         }
 
-        if (totalOk > 0) document.getElementById('btn-pdf').disabled = false;
+        if (totalOk > 0) {
+            document.getElementById('btn-pdf').disabled = false;
+            document.getElementById('btn-images').disabled = false;
+        }
 
         syncDeckInput();
         upgradePreviewHQ(state.cards);
@@ -304,7 +308,10 @@ async function updateAllToLatestArts() {
     const confirmed = confirm(t('confirm_latest_art'));
     if (!confirmed) return;
 
-    const validCards = state.cards.filter(c => !c.error);
+    // Las cartas custom no están vinculadas a Scryfall (ver panel de ayuda) y
+    // buscar su nombre ahí no encontraría nada útil — se excluyen para no
+    // gastar llamadas a la API en vano.
+    const validCards = state.cards.filter(c => !c.error && !c._isCustom);
     if (validCards.length === 0) return;
 
     const targetLang = getGlobalLang();
@@ -319,6 +326,11 @@ async function updateAllToLatestArts() {
 
             if (data.data && data.data.length > 0) {
                 const latest = data.data.find(c => c.lang === targetLang) || data.data[0];
+
+                // La carta va a perder sus URLs actuales (pueden ser blob: URLs de
+                // una edición guardada en el editor) — las liberamos después de
+                // reasignar si ninguna otra carta las sigue usando.
+                const staleUrls = collectCardObjectUrls(card);
 
                 card.imageUrl     = extractImageUrl(latest, 'small');
                 card.imageUrlHQ   = extractImageUrl(latest, 'normal');
@@ -338,6 +350,7 @@ async function updateAllToLatestArts() {
                 // para que futuras recargas vuelvan a tomar la edición más reciente.
                 if (card._pinnedPrint) state.pinnedPrints.delete(normalizeCardName(card.name));
                 card._pinnedPrint = false;
+                revokeOrphanedObjectUrls(staleUrls);
             }
         } catch (e) {
             console.error("Error updating:", card.name, e);
