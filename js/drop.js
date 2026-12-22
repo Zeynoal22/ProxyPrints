@@ -15,11 +15,17 @@ function parseDropData(e) {
         if (m) return { name: null, setCode: m[1].toLowerCase(), collectorNumber: m[2], id: null };
     }
 
-    // 2. URL del servidor de imágenes de Scryfall (cards.scryfall.io)
-    // Al arrastrar la imagen desde la ficha individual, extraemos el UUID único de la carta
+    // 2. UUID de carta de Scryfall embebido en una URL de imagen con el patrón de
+    // sharding de Scryfall (carpeta/subcarpeta por los 2 primeros hex del UUID).
+    // cards.scryfall.io es el caso directo; EDHREC (card-images.edhrec.com) y otros
+    // espejos reusan el MISMO id y el MISMO esquema de carpetas para cachear la
+    // imagen (solo cambian el dominio y la extensión, p.ej. .webp), así que no
+    // exigimos el dominio — basta con reconocer el patrón /x/y/<uuid>.<ext>.
     for (const candidate of [plain, uris]) {
-        const idMatch = candidate.match(/cards\.scryfall\.io\/[^/]+\/[^/]+\/[a-z0-9]\/[a-z0-9]\/([a-z0-9-]{36})/i);
-        if (idMatch) return { name: null, setCode: null, collectorNumber: null, id: idMatch[1] };
+        const idMatch = candidate.match(/\/([0-9a-f])\/([0-9a-f])\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(?:jpg|jpeg|png|webp)/i);
+        if (idMatch && idMatch[3].toLowerCase().startsWith(idMatch[1].toLowerCase() + idMatch[2].toLowerCase())) {
+            return { name: null, setCode: null, collectorNumber: null, id: idMatch[3] };
+        }
     }
 
     // 3. Nombre de carta extraído del HTML (Soportando comillas simples o dobles)
@@ -28,7 +34,7 @@ function parseDropData(e) {
         const dataMatch   = html.match(/data-card-name=["']([^"']+)["']/i);
         const titleMatch  = html.match(/title=["']([^"']+)["']/i);
         let candidate   = (dataMatch || altMatch || titleMatch)?.[1]?.trim();
-        
+
         if (candidate && candidate.length > 1 && !candidate.startsWith('http')) {
             // Limpiar entidades HTML comunes por si acaso
             candidate = candidate.replace(/&amp;/g, '&');
@@ -36,7 +42,18 @@ function parseDropData(e) {
         }
     }
 
-    // 4. Texto plano — puede ser nombre de carta o URL no-Scryfall
+    // 4. URL de página de carta de EDHREC (edhrec.com/cards/<slug-del-nombre>):
+    // si no hay alt/title disponible (p.ej. el navegador solo expone la URL del
+    // enlace, no el HTML del <img> interior), el slug codifica el nombre.
+    for (const candidate of [plain, uris]) {
+        const slugMatch = candidate.match(/edhrec\.com\/(?:cards|route\/cards)\/([a-z0-9-]+)/i);
+        if (slugMatch) {
+            const name = slugMatch[1].split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+            if (name.length > 1) return { name, setCode: null, collectorNumber: null, id: null };
+        }
+    }
+
+    // 5. Texto plano — puede ser nombre de carta o URL no-Scryfall
     if (plain && !plain.startsWith('http') && plain.length > 1) {
         const singleLine = plain.split('\n')[0].trim();
         if (singleLine.length > 1 && singleLine.length < 120) {
@@ -192,6 +209,7 @@ function initDrop() {
                 renderPreview();
                 if (typeof syncDeckInput === 'function') syncDeckInput();
                 document.getElementById('btn-pdf').disabled = false;
+                document.getElementById('btn-images').disabled = false;
 
                 if (existed) {
                     showDropToast(`+1 · ${card.name} (${card.qty} total)`, 'ok');
